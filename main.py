@@ -3033,7 +3033,7 @@ class FenetrePrincipale(QMainWindow):
             layout.addWidget(lbl_logo)
 
         lbl = QLabel(
-            "<b style='font-size:14px'>ActeCollect</b> &nbsp; v0.3<br><br>"
+            "<b style='font-size:14px'>ActeCollect</b> &nbsp; v0.4<br><br>"
             "Logiciel libre de dépouillement d'actes d'état civil.<br>"
             "Fonctionne sur macOS, Windows et Linux.<br><br>"
             "Développé en Python / PySide6<br>"
@@ -3164,7 +3164,7 @@ class FenetrePrincipale(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("ActeCollect")
-    app.setApplicationVersion("0.3")
+    app.setApplicationVersion("0.4")
     app.setStyle("Fusion")
 
     # Logo / icône application

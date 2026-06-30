@@ -1,7 +1,7 @@
 -- ============================================================
 --  schema.sql — Base de données SQLite
 --  Logiciel de dépouillement d'actes d'état civil
---  Version : 0.2 — structure hybride compatible Nimègue V3
+--  Version : 0.4
 -- ============================================================
 
 PRAGMA journal_mode = WAL;
@@ -202,7 +202,7 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 INSERT OR IGNORE INTO meta VALUES
-    ('schema_version', '0.3'),
+    ('schema_version', '0.4'),
     ('nom_projet',     ''),
     ('auteur',         ''),
     ('date_creation',  strftime('%Y-%m-%d','now'));
