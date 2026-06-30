@@ -1,6 +1,6 @@
 # ActeCollect
 
-**ActeCollect** est un logiciel libre de dépouillement d'actes d'état civil (naissances, mariages, décès), conçu comme une alternative multiplateforme à Nimègue.
+**ActeCollect** est un logiciel libre de dépouillement d'actes d'état civil (naissances, mariages, décès).
 
 Développé en Python avec PySide6, il fonctionne sur **macOS, Windows et Linux** sans installation complexe.
 
@@ -69,22 +69,6 @@ La base de données `depouillements.db` et le dossier `images/` sont créés aut
 | CSV | Export compatible Geneanet |
 | TXT | Transcriptions exportables |
 | JPEG/PNG/PDF | Scans associés aux actes |
-
----
-
-## Comparaison avec Nimègue
-
-| Fonctionnalité | Nimègue | ActeCollect |
-|---|---|---|
-| Windows | ✅ | ✅ |
-| macOS | ❌ | ✅ |
-| Linux | ❌ | ✅ |
-| Gratuit | ✅ | ✅ |
-| Open source | ❌ | ✅ |
-| Recherche phonétique | ❌ | ✅ |
-| Scans intégrés | ❌ | ✅ |
-| Transcriptions | ❌ | ✅ |
-| Export Geneanet CSV | ✅ | ✅ |
 
 ---
 

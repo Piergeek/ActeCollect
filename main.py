@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QFileDialog, QScrollArea, QSizePolicy,
+    QMenu, QMenuBar,
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSplitter, QTableWidget, QTableWidgetItem, QLineEdit, QComboBox,
     QPushButton, QLabel, QStatusBar, QDialog, QFormLayout, QSpinBox,
@@ -16,9 +17,10 @@ from PySide6.QtWidgets import (
     QFrame
 )
 from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QFont, QColor, QAction, QPixmap
+from PySide6.QtGui import QFont, QColor, QAction, QPixmap, QIcon
 
 from database import Database
+from prenoms_fr import deduire_sexe, afficher_prenom
 
 DB_CHEMIN = Path(__file__).parent / "depouillements.db"
 
@@ -1228,16 +1230,28 @@ class DialogueActe(QDialog):
 
         txt_nom    = QLineEdit(); txt_nom.setPlaceholderText("Nom")
         txt_prenom = QLineEdit(); txt_prenom.setPlaceholderText("Prénom")
+        cmb_sexe   = QComboBox(); cmb_sexe.addItems(["?", "M", "F"])
+        cmb_sexe.setFixedWidth(46)
+        if sexe_init: cmb_sexe.setCurrentText(sexe_init)
+
         txt_nom.editingFinished.connect(
             lambda w=txt_nom: w.setText(formater_nom(w.text())))
-        txt_prenom.editingFinished.connect(
-            lambda w=txt_prenom: w.setText(formater_prenom(w.text())))
+        def _prenom_modifie(w=txt_prenom, cmb_s=cmb_sexe, cmb_r=cmb_role):
+            w.setText(formater_prenom(w.text()))
+            if cmb_s.currentText() == "?":
+                # Vérifier d'abord les prénoms personnalisés (priorité utilisateur)
+                premier = w.text().split("-")[0].split(" ")[0]
+                sexe_perso = self.db.prenom_personnalise_get(premier)
+                if sexe_perso:
+                    cmb_s.setCurrentText(sexe_perso)
+                else:
+                    sexe_auto = deduire_sexe(w.text(), cmb_r.currentText())
+                    if sexe_auto != "?":
+                        cmb_s.setCurrentText(sexe_auto)
+        txt_prenom.editingFinished.connect(_prenom_modifie)
         if nom_init:    txt_nom.setText(formater_nom(nom_init))
         if prenom_init: txt_prenom.setText(formater_prenom(prenom_init))
 
-        cmb_sexe = QComboBox(); cmb_sexe.addItems(["?", "M", "F"])
-        cmb_sexe.setFixedWidth(46)
-        if sexe_init: cmb_sexe.setCurrentText(sexe_init)
         txt_age = QLineEdit(); txt_age.setPlaceholderText("Âge")
         txt_age.setFixedWidth(50)
 
@@ -1311,19 +1325,57 @@ class DialogueActe(QDialog):
         dlg.exec()
 
     def _copier_nom_premier(self, ligne_cible):
-        """Copie le nom de la première personne saisie vers la ligne cible."""
-        if not self.lignes_personnes:
-            return
-        source = self.lignes_personnes[0]
-        # Ne pas copier sur soi-même
-        if source is ligne_cible:
-            if len(self.lignes_personnes) > 1:
-                source = self.lignes_personnes[1]
-            else:
-                return
-        nom = source["nom"].text().strip()
-        if nom:
-            ligne_cible["nom"].setText(nom)
+        """Copie le nom de la personne principale selon le rôle de la ligne cible.
+        Logique généalogique : père/mère copient le nom de l'enfant/époux/défunt."""
+        role_cible = ligne_cible["role"].currentText()
+        type_acte  = self.cmb_type.currentData()
+
+        # Rôles "sources" selon le type d'acte
+        roles_source = {
+            "N": ["enfant"],
+            "M": ["époux", "épouse"],
+            "D": ["défunt·e"],
+            "V": ["intervenant 1"],
+        }
+        # Rôles "père/mère" qui héritent du nom de la personne principale
+        roles_pere_mere = [
+            "père", "mère",
+            "père époux", "mère époux",
+            "père épouse", "mère épouse",
+            "père intv.1", "mère intv.1",
+            "père intv.2", "mère intv.2",
+        ]
+
+        if role_cible in roles_pere_mere:
+            # Chercher la personne principale correspondante
+            roles_cibles_src = roles_source.get(type_acte, [])
+            # Pour père/mère époux → source = époux, pour père/mère épouse → source = épouse
+            if "époux" in role_cible:
+                roles_cibles_src = ["époux"]
+            elif "épouse" in role_cible:
+                roles_cibles_src = ["épouse"]
+            elif "intv.1" in role_cible:
+                roles_cibles_src = ["intervenant 1"]
+            elif "intv.2" in role_cible:
+                roles_cibles_src = ["intervenant 2"]
+
+            for l in self.lignes_personnes:
+                if l is ligne_cible:
+                    continue
+                if l["role"].currentText() in roles_cibles_src:
+                    nom = l["nom"].text().strip()
+                    if nom:
+                        ligne_cible["nom"].setText(nom)
+                    return
+        else:
+            # Comportement par défaut : copier le nom de la première personne
+            for l in self.lignes_personnes:
+                if l is ligne_cible:
+                    continue
+                nom = l["nom"].text().strip()
+                if nom:
+                    ligne_cible["nom"].setText(nom)
+                    return
 
     def _dupliquer_ligne(self, ligne_source):
         """Duplique une ligne personne avec le rôle suivant dans la liste."""
@@ -1491,7 +1543,10 @@ class DialogueGestionSources(QDialog):
         self.tableau.setSelectionBehavior(QTableWidget.SelectRows)
         self.tableau.setEditTriggers(QTableWidget.NoEditTriggers)
         self.tableau.verticalHeader().setVisible(False)
-        self.tableau.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        hdr = self.tableau.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.Interactive)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)  # Titre non redimensionnable
+        hdr.setStretchLastSection(False)
         self.tableau.setColumnWidth(0, 40)
         self.tableau.setColumnWidth(1, 150)
         self.tableau.setColumnWidth(3, 60)
@@ -2290,6 +2345,324 @@ class DialogueActeAvecScan(QDialog):
 # Alias pour compatibilité avec le code existant
 DialogueImages = DialogueActeAvecScan
 
+
+# ── Dialogue : export lot transcriptions ─────────────────────────────────────
+
+class DialogueExportLot(QDialog):
+    """Export de transcriptions en lot — style acte."""
+
+    def __init__(self, db: Database, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.setWindowTitle("Export lot — Transcriptions style acte")
+        self.setMinimumWidth(480)
+        self._construire()
+
+    def _construire(self):
+        from PySide6.QtWidgets import QRadioButton
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        grp = QGroupBox("Périmètre")
+        form = QFormLayout(grp)
+        self.cmb_source = QComboBox()
+        self.cmb_source.addItem("Toutes les sources", None)
+        for s in self.db.sources_lister():
+            self.cmb_source.addItem(f"{s['commune']} — {s['titre']}", s["id"])
+        form.addRow("Source / registre", self.cmb_source)
+        self.cmb_type = QComboBox()
+        self.cmb_type.addItem("Tous les types", "")
+        for code, label in [("N","Naissances"),("M","Mariages"),("D","Décès"),("V","Divers")]:
+            self.cmb_type.addItem(label, code)
+        form.addRow("Type d'acte", self.cmb_type)
+        self.spn_min = QSpinBox(); self.spn_min.setRange(0,2100)
+        self.spn_min.setSpecialValueText("—"); self.spn_min.setValue(0)
+        self.spn_max = QSpinBox(); self.spn_max.setRange(0,2100)
+        self.spn_max.setSpecialValueText("—"); self.spn_max.setValue(0)
+        annees = QWidget()
+        ah = QHBoxLayout(annees); ah.setContentsMargins(0,0,0,0)
+        ah.addWidget(self.spn_min); ah.addWidget(QLabel("à"))
+        ah.addWidget(self.spn_max); ah.addStretch()
+        form.addRow("Années", annees)
+        layout.addWidget(grp)
+
+        grp2 = QGroupBox("Format de sortie")
+        f2 = QVBoxLayout(grp2)
+        self.rb_unique  = QRadioButton("Un fichier TXT unique (toutes les transcriptions à la suite)")
+        self.rb_unique.setChecked(True)
+        self.rb_dossier = QRadioButton("Un fichier TXT par acte (dans un sous-dossier)")
+        f2.addWidget(self.rb_unique)
+        f2.addWidget(self.rb_dossier)
+        layout.addWidget(grp2)
+
+        info = QLabel("Les transcriptions sont générées au format Style acte.")
+        info.setStyleSheet("color:#666; font-style:italic;")
+        layout.addWidget(info)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Save).setText("Choisir le dossier et exporter")
+        btns.button(QDialogButtonBox.Cancel).setText("Annuler")
+        btns.accepted.connect(self._exporter)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def _exporter(self):
+        import os
+        dossier = QFileDialog.getExistingDirectory(self, "Choisir le dossier de destination")
+        if not dossier:
+            return
+        source_id = self.cmb_source.currentData()
+        type_acte = self.cmb_type.currentData()
+        annee_min = self.spn_min.value() or None
+        annee_max = self.spn_max.value() or None
+        actes = self.db.actes_rechercher(
+            type_acte=type_acte, source_id=source_id,
+            annee_min=annee_min, annee_max=annee_max, limite=100_000)
+        if not actes:
+            QMessageBox.information(self, "Export", "Aucun acte à exporter.")
+            return
+        actes_complets = [self.db.acte_get(a["id"]) for a in actes]
+        actes_complets = [a for a in actes_complets if a]
+        nb  = len(actes_complets)
+        sep = "═" * 60
+        if self.rb_unique.isChecked():
+            src_label = self.cmb_source.currentText().replace(" — ","_").replace("/","_")
+            nom = f"ActeCollect_{src_label}_{type_acte or 'tous'}.txt"
+            nom = "".join(c for c in nom if c.isalnum() or c in "._- ")
+            chemin = os.path.join(dossier, nom)
+            lignes = [
+                "ActeCollect — Export transcriptions",
+                f"Source : {self.cmb_source.currentText()}",
+                f"Nombre d'actes : {nb}", sep, ""
+            ]
+            for ac in actes_complets:
+                lignes.append(generer_transcription_acte(ac))
+                lignes += ["", sep, ""]
+            with open(chemin, "w", encoding="utf-8") as f:
+                f.write("\n".join(lignes))
+            QMessageBox.information(self, "Export terminé",
+                f"{nb} transcription(s) exportée(s) dans :\n{chemin}")
+        else:
+            sous_dossier = os.path.join(dossier, "transcriptions_ActeCollect")
+            os.makedirs(sous_dossier, exist_ok=True)
+            for ac in actes_complets:
+                type_l = {"N":"naissance","M":"mariage","D":"deces","V":"divers"}.get(
+                    ac.get("type_acte",""), "acte")
+                date_l = (ac.get("date_acte","") or str(ac.get("annee",""))).replace("/","-")
+                nom_p  = ac.get("nom","") or ""
+                nom_f  = "".join(c for c in f"{type_l}_{date_l}_{nom_p}.txt"
+                                 if c.isalnum() or c in "._- ")
+                with open(os.path.join(sous_dossier, nom_f), "w", encoding="utf-8") as f:
+                    f.write(generer_transcription_acte(ac))
+            QMessageBox.information(self, "Export terminé",
+                f"{nb} fichier(s) créé(s) dans :\n{sous_dossier}")
+        self.accept()
+
+
+
+# ── Dialogue : tri du tableau ─────────────────────────────────────────────────
+
+class DialogueTri(QDialog):
+    """Configuration du tri multi-niveaux du tableau des actes."""
+
+    COLONNES = ["Date", "Année", "Commune", "Nom", "Prénom", "Type", "Folio"]
+
+    def __init__(self, tri_actuel: list, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Tri du tableau")
+        self.setMinimumWidth(420)
+        self.tri_resultat = tri_actuel[:]
+        self._construire()
+        self._charger(tri_actuel)
+
+    def _construire(self):
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Définir jusqu'à 3 niveaux de tri :"))
+
+        self.niveaux = []
+        for i in range(3):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(f"Niveau {i+1} :"))
+            cmb = QComboBox()
+            cmb.addItem("— Aucun —", None)
+            for col in self.COLONNES:
+                cmb.addItem(col, col)
+            cmb_ordre = QComboBox()
+            cmb_ordre.addItem("↑ Croissant", "asc")
+            cmb_ordre.addItem("↓ Décroissant", "desc")
+            row.addWidget(cmb)
+            row.addWidget(cmb_ordre)
+            layout.addLayout(row)
+            self.niveaux.append((cmb, cmb_ordre))
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self._valider)
+        btns.rejected.connect(self.reject)
+        btns.button(QDialogButtonBox.Ok).setText("Appliquer")
+        btns.button(QDialogButtonBox.Cancel).setText("Annuler")
+        layout.addWidget(btns)
+
+    def _charger(self, tri):
+        for i, (cmb, cmb_ordre) in enumerate(self.niveaux):
+            if i < len(tri):
+                col, ordre = tri[i]
+                idx = cmb.findData(col)
+                if idx >= 0: cmb.setCurrentIndex(idx)
+                cmb_ordre.setCurrentIndex(0 if ordre == "asc" else 1)
+
+    def _valider(self):
+        self.tri_resultat = []
+        for cmb, cmb_ordre in self.niveaux:
+            col = cmb.currentData()
+            if col:
+                self.tri_resultat.append((col, cmb_ordre.currentData()))
+        self.accept()
+
+
+# ── Dialogue : gestion des prénoms personnalisés ──────────────────────────────
+
+class DialogueGestionPrenoms(QDialog):
+    """Liste complète des prénoms (base intégrée + personnalisés),
+    avec recherche, ajout et modification."""
+
+    def __init__(self, db: Database, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.setWindowTitle("Prénoms — Base intégrée + personnalisés")
+        self.setMinimumSize(520, 560)
+        self._construire()
+        self._charger()
+
+    def _construire(self):
+        from prenoms_fr import PRENOMS_M, PRENOMS_F
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel(
+            "Liste de tous les prénoms connus. Les prénoms personnalisés "
+            "(modifiables/supprimables) sont marqués ✎ ; ceux de la base "
+            "intégrée sont en lecture seule mais vous pouvez les surcharger."
+        ))
+
+        # ── Recherche ────────────────────────────────────────────────────────
+        row_rech = QHBoxLayout()
+        row_rech.addWidget(QLabel("Rechercher :"))
+        self.txt_recherche = QLineEdit()
+        self.txt_recherche.setPlaceholderText("Filtrer par prénom…")
+        self.txt_recherche.textChanged.connect(self._charger)
+        row_rech.addWidget(self.txt_recherche)
+        layout.addLayout(row_rech)
+
+        # ── Ajout / modification ────────────────────────────────────────────
+        row = QHBoxLayout()
+        self.txt_prenom = QLineEdit()
+        self.txt_prenom.setPlaceholderText("Prénom à ajouter ou corriger…")
+        self.cmb_sexe = QComboBox()
+        self.cmb_sexe.addItems(["M", "F"])
+        btn_add = QPushButton("➕ Ajouter / Corriger")
+        btn_add.setToolTip(
+            "Ajoute le prénom à vos personnalisés, ou corrige son sexe\n"
+            "s'il existe déjà dans la base intégrée."
+        )
+        btn_add.clicked.connect(self._ajouter)
+        row.addWidget(self.txt_prenom)
+        row.addWidget(self.cmb_sexe)
+        row.addWidget(btn_add)
+        layout.addLayout(row)
+
+        # ── Liste complète ───────────────────────────────────────────────────
+        self.tableau = QTableWidget(0, 3)
+        self.tableau.setHorizontalHeaderLabels(["Prénom", "Sexe", "Origine"])
+        self.tableau.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tableau.setColumnWidth(1, 50)
+        self.tableau.setColumnWidth(2, 110)
+        self.tableau.setSelectionBehavior(QTableWidget.SelectRows)
+        self.tableau.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tableau.doubleClicked.connect(self._charger_selection)
+        layout.addWidget(self.tableau)
+
+        self.lbl_compteur = QLabel("")
+        self.lbl_compteur.setStyleSheet("color:#666; font-size:11px;")
+        layout.addWidget(self.lbl_compteur)
+
+        btn_del = QPushButton("🗑 Supprimer le prénom personnalisé sélectionné")
+        btn_del.clicked.connect(self._supprimer)
+        layout.addWidget(btn_del)
+
+        btn_fermer = QPushButton("Fermer")
+        btn_fermer.clicked.connect(self.accept)
+        layout.addWidget(btn_fermer)
+
+    def _charger(self):
+        from prenoms_fr import PRENOMS_M, PRENOMS_F
+        filtre = self.txt_recherche.text().strip().upper()
+
+        # Prénoms personnalisés (priorité d'affichage)
+        perso = {p["prenom"]: p["sexe"] for p in self.db.prenoms_personnalises_lister()}
+
+        # Fusionner : base intégrée + personnalisés (personnalisés écrasent)
+        tous = {}
+        for p in PRENOMS_M:
+            tous[p] = ("M", "Base intégrée")
+        for p in PRENOMS_F:
+            tous[p] = ("F", "Base intégrée")
+        for p, sexe in perso.items():
+            tous[p] = (sexe, "✎ Personnalisé")
+
+        # Filtrer (comparaison sur la clé brute, insensible accents)
+        if filtre:
+            items = [(p, s, o) for p, (s, o) in tous.items() if filtre in p]
+        else:
+            items = [(p, s, o) for p, (s, o) in tous.items()]
+
+        items.sort(key=lambda x: x[0])
+
+        self.tableau.setRowCount(len(items))
+        for i, (prenom, sexe, origine) in enumerate(items):
+            self.tableau.setItem(i, 0, QTableWidgetItem(afficher_prenom(prenom)))
+            self.tableau.setItem(i, 1, QTableWidgetItem(sexe))
+            item_origine = QTableWidgetItem(origine)
+            if origine.startswith("✎"):
+                item_origine.setForeground(QColor("#2c7be5"))
+            self.tableau.setItem(i, 2, item_origine)
+
+        self.lbl_compteur.setText(
+            f"{len(items)} prénom(s) affiché(s) — "
+            f"{len(PRENOMS_M)+len(PRENOMS_F)} dans la base intégrée, "
+            f"{len(perso)} personnalisé(s)"
+        )
+
+    def _charger_selection(self):
+        row = self.tableau.currentRow()
+        if row < 0:
+            return
+        self.txt_prenom.setText(self.tableau.item(row, 0).text())
+        self.cmb_sexe.setCurrentText(self.tableau.item(row, 1).text())
+
+    def _ajouter(self):
+        prenom = self.txt_prenom.text().strip()
+        if not prenom:
+            return
+        self.db.prenom_personnalise_ajouter(prenom, self.cmb_sexe.currentText())
+        self.txt_prenom.clear()
+        self._charger()
+
+    def _supprimer(self):
+        row = self.tableau.currentRow()
+        if row < 0:
+            return
+        origine = self.tableau.item(row, 2).text()
+        prenom  = self.tableau.item(row, 0).text()
+        if not origine.startswith("✎"):
+            QMessageBox.information(
+                self, "Suppression impossible",
+                "Ce prénom fait partie de la base intégrée et ne peut pas "
+                "être supprimé. Vous pouvez en revanche corriger son sexe "
+                "en l'ajoutant ci-dessus (il deviendra personnalisé)."
+            )
+            return
+        self.db.prenom_personnalise_supprimer(prenom)
+        self._charger()
+
 class FenetrePrincipale(QMainWindow):
 
     def __init__(self, db: Database):
@@ -2297,6 +2670,7 @@ class FenetrePrincipale(QMainWindow):
         self.db = db
         self.setWindowTitle("ActeCollect")
         self.setMinimumSize(QSize(1000, 650))
+        self._tri_actuel = [("Date", "asc"), ("Nom", "asc")]  # tri par défaut
         self._construire()
         self._charger_actes()
         self._maj_stats()
@@ -2308,7 +2682,51 @@ class FenetrePrincipale(QMainWindow):
         root.setSpacing(0)
         root.setContentsMargins(0, 0, 0, 0)
 
-        # ── Barre de recherche ───────────────────────────────────────────────
+        # ── Barre de menus ───────────────────────────────────────────────────
+        menubar = self.menuBar()
+
+        # Menu Fichier
+        m_fichier = menubar.addMenu("Fichier")
+        a_source = m_fichier.addAction("📋 Gérer les sources")
+        a_source.triggered.connect(self._gerer_sources)
+        m_fichier.addSeparator()
+        a_csv = m_fichier.addAction("📤 Exporter CSV (Geneanet)")
+        a_csv.triggered.connect(self._exporter)
+        a_lot = m_fichier.addAction("📑 Export lot (transcriptions)")
+        a_lot.triggered.connect(self._exporter_lot)
+        m_fichier.addSeparator()
+        a_quit = m_fichier.addAction("Quitter")
+        a_quit.triggered.connect(self.close)
+
+        # Menu Actes
+        m_actes = menubar.addMenu("Actes")
+        a_nouvel = m_actes.addAction("＋ Nouvel acte")
+        a_nouvel.setShortcut("Ctrl+N")
+        a_nouvel.triggered.connect(self._nouvel_acte)
+        m_actes.addSeparator()
+        a_images = m_actes.addAction("🖼 Images")
+        a_images.triggered.connect(self._gerer_images)
+        a_transcrire = m_actes.addAction("📄 Transcrire")
+        a_transcrire.triggered.connect(self._transcrire_acte)
+        m_actes.addSeparator()
+        a_suppr = m_actes.addAction("🗑 Supprimer l'acte")
+        a_suppr.triggered.connect(self._supprimer_acte)
+
+        # Menu Outils
+        m_outils = menubar.addMenu("Outils")
+        a_norm = m_outils.addAction("🔤 Normaliser les noms")
+        a_norm.triggered.connect(self._normaliser_noms)
+        m_outils.addSeparator()
+        a_tri = m_outils.addAction("↕ Tri du tableau…")
+        a_tri.triggered.connect(self._configurer_tri)
+        m_outils.addSeparator()
+        a_prenoms = m_outils.addAction("👤 Prénoms personnalisés…")
+        a_prenoms.triggered.connect(self._gerer_prenoms)
+        m_outils.addSeparator()
+        a_apropos = m_outils.addAction("À propos d'ActeCollect")
+        a_apropos.triggered.connect(self._a_propos)
+
+        # ── Barre de recherche (épurée) ──────────────────────────────────────
         barre = QWidget()
         barre.setStyleSheet("background:#f0f0f0; border-bottom:1px solid #ddd;")
         barre_layout = QHBoxLayout(barre)
@@ -2363,39 +2781,6 @@ class FenetrePrincipale(QMainWindow):
         barre_layout.addWidget(btn_reset)
 
         barre_layout.addStretch()
-
-        btn_export = QPushButton("📤 Exporter CSV")
-        btn_export.setToolTip("Exporter les actes au format CSV Geneanet")
-        btn_export.clicked.connect(self._exporter)
-        barre_layout.addWidget(btn_export)
-
-        btn_images = QPushButton("🖼 Images")
-        btn_images.setToolTip("Voir/ajouter les scans de l'acte sélectionné")
-        btn_images.clicked.connect(self._gerer_images)
-        barre_layout.addWidget(btn_images)
-
-        btn_transcrire = QPushButton("📄 Transcrire")
-        btn_transcrire.setToolTip("Générer la transcription de l'acte sélectionné")
-        btn_transcrire.clicked.connect(self._transcrire_acte)
-        barre_layout.addWidget(btn_transcrire)
-
-        btn_sources = QPushButton("📋 Sources")
-        btn_sources.setToolTip("Gérer les sources (modifier / supprimer)")
-        btn_sources.clicked.connect(self._gerer_sources)
-        barre_layout.addWidget(btn_sources)
-
-        btn_norm = QPushButton("🔤 Normaliser les noms")
-        btn_norm.setToolTip("Convertir tous les noms en MAJUSCULES et les prénoms en Capitalisé")
-        btn_norm.clicked.connect(self._normaliser_noms)
-        barre_layout.addWidget(btn_norm)
-
-        btn_suppr = QPushButton("🗑 Supprimer l'acte")
-        btn_suppr.setStyleSheet(
-            "background:#dc3545;color:white;font-weight:bold;"
-            "padding:4px 12px;border-radius:4px;"
-        )
-        btn_suppr.clicked.connect(self._supprimer_acte)
-        barre_layout.addWidget(btn_suppr)
 
         btn_nouvel = QPushButton("＋ Nouvel acte")
         btn_nouvel.setStyleSheet(
@@ -2535,6 +2920,15 @@ class FenetrePrincipale(QMainWindow):
                     item.setForeground(QColor("#7b4f00"))
                 self.tableau.setItem(i, j, item)
 
+        # Appliquer le tri
+        COL_MAP = {
+            "Date": "date_acte", "Année": "annee", "Commune": "commune",
+            "Nom": "nom", "Prénom": "prenom", "Type": "type_acte", "Folio": "folio"
+        }
+        for col, ordre in reversed(self._tri_actuel):
+            key = COL_MAP.get(col, "date_acte")
+            lignes.sort(key=lambda x: (x.get(key) or ""), reverse=(ordre == "desc"))
+
         self.status.showMessage(f"{len(actes)} acte(s) trouvé(s)")
 
     def _reset_recherche(self):
@@ -2597,8 +2991,63 @@ class FenetrePrincipale(QMainWindow):
             "Index phonétique recalculé."
         )
 
+    def _exporter_lot(self):
+        dlg = DialogueExportLot(self.db, parent=self)
+        dlg.exec()
+
+    def _exporter_lot(self):
+        dlg = DialogueExportLot(self.db, parent=self)
+        dlg.exec()
+
     def _exporter(self):
         dlg = DialogueExport(self.db, parent=self)
+        dlg.exec()
+
+    def _gerer_prenoms(self):
+        dlg = DialogueGestionPrenoms(self.db, parent=self)
+        dlg.exec()
+
+    def _configurer_tri(self):
+        dlg = DialogueTri(self._tri_actuel, parent=self)
+        if dlg.exec():
+            self._tri_actuel = dlg.tri_resultat
+            self._charger_actes()
+
+    def _a_propos(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("À propos d'ActeCollect")
+        dlg.setMinimumWidth(380)
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(12)
+
+        # Logo
+        logo_path = Path(self.db.chemin).parent / "logo_actescollect.jpg"
+        if not logo_path.exists():
+            logo_path = Path(__file__).parent / "logo_actescollect.jpg"
+        if logo_path.exists():
+            lbl_logo = QLabel()
+            px = QPixmap(str(logo_path)).scaled(
+                200, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            lbl_logo.setPixmap(px)
+            lbl_logo.setAlignment(Qt.AlignCenter)
+            layout.addWidget(lbl_logo)
+
+        lbl = QLabel(
+            "<b style='font-size:14px'>ActeCollect</b> &nbsp; v0.3<br><br>"
+            "Logiciel libre de dépouillement d'actes d'état civil.<br>"
+            "Fonctionne sur macOS, Windows et Linux.<br><br>"
+            "Développé en Python / PySide6<br>"
+            "Licence : GNU GPL v3<br><br>"
+            "<a href='https://github.com/Piergeek/ActeCollect'>"
+            "github.com/Piergeek/ActeCollect</a>"
+        )
+        lbl.setOpenExternalLinks(True)
+        lbl.setAlignment(Qt.AlignCenter)
+        layout.addWidget(lbl)
+
+        btn = QPushButton("Fermer")
+        btn.clicked.connect(dlg.accept)
+        layout.addWidget(btn)
         dlg.exec()
 
     def _gerer_sources(self):
@@ -2717,6 +3166,11 @@ def main():
     app.setApplicationName("ActeCollect")
     app.setApplicationVersion("0.3")
     app.setStyle("Fusion")
+
+    # Logo / icône application
+    logo_path = Path(__file__).parent / "logo_actescollect.jpg"
+    if logo_path.exists():
+        app.setWindowIcon(QIcon(str(logo_path)))
 
     font = QFont("Arial", 12)
     app.setFont(font)

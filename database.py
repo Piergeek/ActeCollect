@@ -174,6 +174,18 @@ class Database:
             conn.execute("ALTER TABLE actes ADD COLUMN lieu_deces TEXT")
         conn.commit()
 
+        # Migration v0.4 : table prenoms_personnalises
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        if "prenoms_personnalises" not in tables:
+            conn.execute("""
+                CREATE TABLE prenoms_personnalises (
+                    prenom  TEXT PRIMARY KEY,
+                    sexe    TEXT NOT NULL CHECK (sexe IN ('M','F'))
+                )
+            """)
+            conn.commit()
+
         # Migration v0.3 : table actes_images
         tables = [r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
@@ -734,6 +746,39 @@ class Database:
         elif type_acte == "V":
             return appel_filtre(self.detail_divers_sauver, **kwargs)
         return acte_id
+
+    # ════════════════════════════════════════════════════════════════════════
+    # PRÉNOMS PERSONNALISÉS
+    # ════════════════════════════════════════════════════════════════════════
+
+    def prenoms_personnalises_lister(self) -> list[dict]:
+        return self._rows(
+            "SELECT * FROM prenoms_personnalises ORDER BY prenom")
+
+    def prenom_personnalise_ajouter(self, prenom: str, sexe: str):
+        prenom = prenom.strip().upper()
+        self._exec(
+            "INSERT OR REPLACE INTO prenoms_personnalises (prenom, sexe) VALUES (?, ?)",
+            (prenom, sexe)
+        )
+        self.connecter().commit()
+
+    def prenom_personnalise_supprimer(self, prenom: str):
+        self._exec(
+            "DELETE FROM prenoms_personnalises WHERE prenom = ?",
+            (prenom.strip().upper(),)
+        )
+        self.connecter().commit()
+
+    def prenom_personnalise_get(self, prenom: str) -> str:
+        """Retourne 'M', 'F' ou '' si le prénom n'est pas dans les personnalisés."""
+        import unicodedata
+        p = prenom.strip().upper()
+        p = "".join(c for c in unicodedata.normalize("NFD", p)
+                    if unicodedata.category(c) != "Mn")
+        row = self._one(
+            "SELECT sexe FROM prenoms_personnalises WHERE prenom = ?", (p,))
+        return row["sexe"] if row else ""
 
     # ════════════════════════════════════════════════════════════════════════
     # IMAGES
