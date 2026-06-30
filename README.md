@@ -90,4 +90,4 @@ Voir le fichier [LICENSE](LICENSE) pour les détails.
 
 ## Auteur
 
-Projet initié par Pierre Maraval — généalogiste et informaticien.
+Projet initié par Pierre Maraval — généalogiste et passionné d'informatique.
